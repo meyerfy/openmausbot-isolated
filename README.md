@@ -204,6 +204,7 @@ bots can't update them inside the container. To make updates predictable, pin th
 | `check-egress.sh` says names don't resolve | The DNS servers in `.env` are private or unreachable | Use public ones (`OMB_DNS_PRIMARY`, `OMB_DNS_SECONDARY`), then `docker compose up -d` |
 | `check-egress.sh` exits with "No private target could be tested" | Nothing on your network answered on the default ports | Name an address and port that answers, e.g. your router's web page |
 | The pairing link points at `localhost` | `OMB_PUBLIC_URL` isn't set | Set it in `.env`, then `docker compose up -d` |
+| `pair` prints `Reach ✗ https://….ts.net:… doesn't reach this server (no such name yet)` | Expected: the server checks its own address from inside the firewall, where public DNS doesn't know tailnet names and the tailnet is blocked anyway | Nothing. Check from the host instead: `curl https://<your name>.ts.net:8080/api/health` should print `{"app":"openmausbot"}` |
 | The page doesn't load on your devices | Tailscale Serve isn't set up, or HTTPS Certificates are off for the tailnet | `tailscale serve status` |
 
 ## Limitations
