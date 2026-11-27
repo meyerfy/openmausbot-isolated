@@ -1,0 +1,33 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Firewall rules parse
+        run: |
+          docker run --rm --cap-add NET_ADMIN -v "$PWD/egress-fw:/etc/egress-fw:ro" alpine:3.24 \
+            sh -ec 'apk add --no-cache nftables >/dev/null && nft -c -f /etc/egress-fw/egress.nft'
+
+      - name: The allowlist example parses when un-commented
+        run: |
+          sed 's/^    # \(elements = {\)/    \1/; s/^    #   \(192\)/      \1/; s/^    # \(}\)/    \1/' \
+            egress-fw/egress.nft > /tmp/uncommented.nft
+          grep -q '^      192.168.1.50 . 8123' /tmp/uncommented.nft
+          docker run --rm --cap-add NET_ADMIN -v /tmp/uncommented.nft:/e.nft:ro alpine:3.24 \
+            sh -ec 'apk add --no-cache nftables >/dev/null && nft -c -f /e.nft'
+
+      - name: Compose file is valid
+        run: docker compose config -q
+
+      - name: Shell script lint
+        run: shellcheck scripts/*.sh

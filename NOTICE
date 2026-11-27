@@ -5,8 +5,9 @@ Copyright 2026 Milind Soni and OpenMausBot contributors, licensed under the
 Apache License 2.0. It is not affiliated with or endorsed by the OpenMausBot
 project.
 
-These files are derived from OpenMausBot and modified:
+These files come from OpenMausBot (commit 447c8c1):
 
-- omb/Dockerfile    from deploy/local/Dockerfile
-- caddy/Caddyfile   from deploy/local/Caddyfile
-- compose.yaml      the omb and caddy services, from compose.yaml
+- caddy/Caddyfile   deploy/local/Caddyfile, unchanged
+- omb/Dockerfile    deploy/local/Dockerfile, same instructions, comments edited
+- compose.yaml      the omb and caddy services from compose.yaml, modified;
+                    every change is marked "isolation:" or "Fix:" in the file

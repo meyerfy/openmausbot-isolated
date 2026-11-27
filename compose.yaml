@@ -1,19 +1,30 @@
 # OpenMausBot, isolated: see README.md.
 #
-#   egress-fw  owns the network; loads egress-fw/egress.nft
+# This is OpenMausBot's own compose.yaml (omb + caddy) with one container
+# added and a few lines changed. Every change from upstream is marked
+# "isolation:" with its reason; everything else keeps upstream's defaults.
+#
+#   egress-fw  owns the network; loads egress-fw/egress.nft    (isolation: added)
 #   omb        the OpenMausBot server and its bots, inside egress-fw's network
-#   caddy      the web entrance, on 127.0.0.1 only
+#   caddy      the web entrance
 #
 # Settings come from .env (copy .env.example).
 name: ${COMPOSE_PROJECT_NAME:-openmausbot}
 
 services:
+  # isolation: added. Every packet omb sends passes the rules in egress.nft.
   egress-fw:
     build: ./egress-fw
     image: openmausbot-egress-fw:local
     init: true
     restart: unless-stopped
     cap_add: [NET_ADMIN]
+    # Public resolvers, so name lookups work even where the host's DNS server
+    # is your router (which the rules block), and bots can't look up names
+    # on your home network or tailnet.
+    dns:
+      - ${OMB_DNS_PRIMARY:-1.1.1.1}
+      - ${OMB_DNS_SECONDARY:-9.9.9.9}
     # The folder, not the single file: editors save a new file, and a
     # single-file mount would keep showing the container the old one.
     volumes:
@@ -26,21 +37,27 @@ services:
       retries: 3
 
   omb:
+    # Collects exited browser processes; Chrome's shared memory as on the
+    # desktop containers (upstream docs/browser-packaging.md, "Process hygiene").
+    init: true
+    shm_size: 512m
     build:
       context: ./omb
       args:
         BASE_IMAGE: ${OMB_BASE_IMAGE:-ghcr.io/milind-soni/openmausbot:latest}
         ENGINES: ${ENGINES-@anthropic-ai/claude-code @openai/codex}
-        GROK_VERSION: ${GROK_VERSION:-}
-    image: openmausbot-isolated:local
-    init: true
-    shm_size: 512m
+        GROK_VERSION: ${GROK_VERSION-1.0.41}
+    image: ${OMB_LOCAL_IMAGE:-openmausbot-local:latest}
     restart: unless-stopped
-    # Every packet the bots send goes through egress-fw's rules.
+    # isolation: no network of its own; it lives in egress-fw's.
     network_mode: "service:egress-fw"
     depends_on:
       egress-fw:
         condition: service_healthy
+    # isolation: no Linux capabilities, and no way to gain any (setuid
+    # programs stop working). Raw sockets would otherwise slip past the rules.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Only these two volumes: no folder of the host is mounted.
     volumes:
       - data:/data
@@ -48,17 +65,26 @@ services:
     environment:
       OMB_PORT: "8799"
       OMB_WEBHOOK_PORT: "8800"
+      # Caddy, in its own container, reaches the server over these sockets.
+      # A request on a socket is never a local one, so every device must pair.
       OMB_TUNNEL_SOCKET: /run/openmausbot/http.sock
       OMB_WEBHOOK_SOCKET: /run/openmausbot/hooks.sock
-      OMB_SERVER_NAME: ${OMB_SERVER_NAME:-openmausbot}
-      OMB_PUBLIC_URL: ${OMB_PUBLIC_URL:-http://localhost:${OMB_HTTP_PORT:-8790}}
-      OMB_WEBHOOK_PUBLIC_URL: ${OMB_PUBLIC_URL:-http://localhost:${OMB_HTTP_PORT:-8790}}
+      # The name the apps show for this server.
+      OMB_SERVER_NAME: ${OMB_SERVER_NAME:-mausbot-docker}
+      OMB_PUBLIC_URL: ${OMB_PUBLIC_URL:-http://localhost:${OMB_HTTP_PORT:-8080}}
+      OMB_WEBHOOK_PUBLIC_URL: ${OMB_WEBHOOK_PUBLIC_URL:-${OMB_PUBLIC_URL:-http://localhost:${OMB_HTTP_PORT:-8080}}}
+      # isolation: upstream's OMB_PHONE_RELAY is left out; devices connect
+      # over your tailnet only.
+      # The licence; a license.key in the data folder (/data/.openmausbot) is read too, and the newer one wins.
+      OMB_LICENSE_KEY: ${OMB_LICENSE_KEY:-}
     healthcheck:
+      # isolation: also unhealthy when omb has lost its network (egress-fw
+      # restarted on its own); fix with `docker compose restart omb`.
       test:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:8799/api/health', { signal: AbortSignal.timeout(4000) }).then(async r => { if (!r.ok || !(await r.text()).includes('openmausbot')) process.exit(1); }).catch(() => process.exit(1))"
+        - "if (!require('fs').existsSync('/sys/class/net/eth0')) process.exit(1); fetch('http://127.0.0.1:8799/api/health', { signal: AbortSignal.timeout(4000) }).then(async r => { if (!r.ok || !(await r.text()).includes('openmausbot')) process.exit(1); }).catch(() => process.exit(1))"
       interval: 15s
       timeout: 5s
       start_period: 30s
@@ -68,10 +94,25 @@ services:
     image: ${CADDY_IMAGE:-caddy:2}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${OMB_HTTP_PORT:-8790}:80"
+      # isolation: always this machine only (upstream: OMB_BIND_ADDRESS).
+      # Devices reach it through Tailscale Serve.
+      - "127.0.0.1:${OMB_HTTP_PORT:-8080}:80"
     environment:
-      # Unset means "no HTTPS hostname": a name that can never match.
+      # Fix: upstream passes an empty value when this is unset, and Caddy then
+      # refuses the config. A name that can never match means "no HTTPS name".
       OMB_HTTPS_HOST: ${OMB_HTTPS_HOST:-https-disabled.invalid}
+      OMB_BIND_ADDRESS: 127.0.0.1
+      OMB_TRUSTED_PROXY_CIDRS: ${OMB_TRUSTED_PROXY_CIDRS:-}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        # An empty list lets any peer claim the HTTPS hostname, which only the
+        # loopback bind keeps to the host itself.
+        export OMB_TRUSTED_PROXY_CIDRS="$${OMB_TRUSTED_PROXY_CIDRS:-0.0.0.0/0 ::/0}"
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    # Started with the server, not after it is healthy: Caddy reaches it over the socket
+    # whenever it answers.
     depends_on:
       omb:
         condition: service_started
@@ -82,9 +123,12 @@ services:
       - caddy_config:/config
 
 volumes:
-  # Chats, settings and the agent CLIs' logins.
+  # Chats, settings and the agent CLIs' logins. To reuse an existing volume,
+  # set OMB_DATA_VOLUME to its name and OMB_DATA_EXTERNAL=true.
   data:
-  # The server's two sockets, in memory, recreated at each start.
+    external: ${OMB_DATA_EXTERNAL:-false}
+    name: ${OMB_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-openmausbot}_data}
+  # The server's two sockets, in memory, made afresh by the server at each start.
   edge:
     driver_opts:
       type: tmpfs

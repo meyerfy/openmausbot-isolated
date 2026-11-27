@@ -1,0 +1,3 @@
+# Keep Linux line endings on every platform: a Windows (CRLF) checkout would
+# break the shell script, the firewall rules and the Caddyfile.
+* text=auto eol=lf
