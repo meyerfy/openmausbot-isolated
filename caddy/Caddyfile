@@ -1,0 +1,33 @@
+# The web entrance. Caddy listens on port 80 inside its container, which
+# compose.yaml publishes on 127.0.0.1 only, and passes requests to the
+# OpenMausBot server over unix sockets (the server has no open port).
+# Derived from deploy/local/Caddyfile in OpenMausBot (Apache-2.0), see NOTICE.
+:80 {
+	encode zstd gzip
+
+	# Webhook receiver: only /hooks/..., never the app's API.
+	handle /hooks/* {
+		reverse_proxy unix//run/openmausbot/hooks.sock
+	}
+
+	# Requests for your HTTPS hostname arrived through Tailscale Serve (or
+	# another TLS terminator on this machine), so tell the server they are
+	# HTTPS. Safe because the port is only reachable from this machine.
+	@https_host host {$OMB_HTTPS_HOST:https-disabled.invalid}
+	handle @https_host {
+		reverse_proxy unix//run/openmausbot/http.sock {
+			header_up X-Forwarded-Proto https
+			header_up -Accept-Encoding
+			flush_interval -1
+		}
+	}
+
+	# Everything else, e.g. http://localhost:<port> on this machine.
+	handle {
+		reverse_proxy unix//run/openmausbot/http.sock {
+			header_up X-Forwarded-Proto http
+			header_up -Accept-Encoding
+			flush_interval -1
+		}
+	}
+}
